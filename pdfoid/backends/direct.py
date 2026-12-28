@@ -1,9 +1,10 @@
+import logging
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import base64
-from contextlib import closing
 
 from tornado import gen
 from tornado.process import Subprocess
@@ -16,6 +17,8 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
+
+logger = logging.getLogger('pdfoid')
 
 
 class DirectSeleniumBackend(object):
@@ -55,7 +58,13 @@ class DirectSeleniumWorker(object):
         return self
 
     def __exit__(self, type, value, traceback):
-        shutil.rmtree(self.dir)
+        # Processes of Chromium may still write to the profile for a moment.
+        for _ in range(10):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            if not os.path.exists(self.dir):
+                return
+            time.sleep(0.1)
+        logger.error('Failed to remove %s', self.dir)
 
     @gen.coroutine
     def render(self, *, title, html, header_template, footer_template, wait_for):
@@ -83,10 +92,13 @@ class DirectSeleniumWorker(object):
 
         options = webdriver.ChromeOptions()
         options.add_argument('--headless')
+        options.add_argument('--user-data-dir=%s' % os.path.join(self.dir, 'profile'))
+        # The components that Chromium downloads take about 100 MB otherwise.
+        options.add_argument('--disable-component-update')
         options.binary_location = self.backend.chrome_path
 
         browser = webdriver.Chrome(service=service, options=options)
-        with closing(browser):
+        with browser:  # quits Chromium and chromedriver
             browser.get('file://%s' % self.input_html_file)
 
             if wait_for is not None:
